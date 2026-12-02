@@ -14205,6 +14205,9 @@
           "type": "string",
           "x-tag-reference": "outbound"
         },
+        "use_sniffed_destination": {
+          "type": "boolean"
+        },
         "find_process": {
           "type": "boolean"
         },
@@ -14865,6 +14868,9 @@
               "type": "string",
               "x-tag-reference": "outbound"
             },
+            "use_sniffed_destination": {
+              "type": "boolean"
+            },
             "override_address": {
               "type": "string"
             },
@@ -14915,7 +14921,25 @@
                 "wrong-timestamp"
               ]
             }
-          }
+          },
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "use_sniffed_destination": {
+                  "const": false
+                }
+              }
+            },
+            {
+              "type": "object",
+              "properties": {
+                "override_address": {
+                  "const": ""
+                }
+              }
+            }
+          ]
         },
         {
           "type": "object",
@@ -15122,6 +15146,58 @@
             },
             "timeout": {
               "$ref": "#/$defs/Duration"
+            },
+            "exclude_domain": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              ]
+            },
+            "exclude_domain_suffix": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              ]
+            },
+            "exclude_domain_keyword": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              ]
+            },
+            "exclude_domain_regex": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              ]
             }
           },
           "required": [
