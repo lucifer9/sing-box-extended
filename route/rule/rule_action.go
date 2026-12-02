@@ -54,12 +54,16 @@ func NewRuleAction(logger logger.ContextLogger, action option.RuleAction) (adapt
 	case "":
 		return nil, nil
 	case C.RuleActionTypeRoute:
+		if err := action.RouteOptions.Validate(); err != nil {
+			return nil, err
+		}
 		routeOptions, err := newRuleActionRouteOptions(action.RouteOptions.RawRouteOptionsActionOptions)
 		if err != nil {
 			return nil, err
 		}
 		return &RuleActionRoute{
 			Outbound:               action.RouteOptions.Outbound,
+			UseSniffedDestination:  action.RouteOptions.UseSniffedDestination,
 			RuleActionRouteOptions: routeOptions,
 		}, nil
 	case C.RuleActionTypeRouteOptions:
@@ -90,7 +94,7 @@ func NewRuleAction(logger logger.ContextLogger, action option.RuleAction) (adapt
 			SnifferNames: action.SniffOptions.Sniffer,
 			Timeout:      time.Duration(action.SniffOptions.Timeout),
 		}
-		return sniffAction, sniffAction.build()
+		return sniffAction, sniffAction.build(action.SniffOptions)
 	case C.RuleActionTypeResolve:
 		return &RuleActionResolve{
 			Server:                 action.ResolveOptions.Server,
@@ -170,7 +174,8 @@ func NewDNSRuleAction(logger logger.ContextLogger, action option.DNSRuleAction) 
 }
 
 type RuleActionRoute struct {
-	Outbound string
+	Outbound              string
+	UseSniffedDestination *bool
 	RuleActionRouteOptions
 }
 
@@ -181,6 +186,9 @@ func (r *RuleActionRoute) Type() string {
 func (r *RuleActionRoute) String() string {
 	var descriptions []string
 	descriptions = append(descriptions, r.Outbound)
+	if r.UseSniffedDestination != nil {
+		descriptions = append(descriptions, F.ToString("use-sniffed-destination=", *r.UseSniffedDestination))
+	}
 	descriptions = append(descriptions, r.Descriptions()...)
 	return F.ToString("route(", strings.Join(descriptions, ","), ")")
 }
@@ -485,13 +493,45 @@ type RuleActionSniff struct {
 	StreamSniffers []sniff.StreamSniffer
 	PacketSniffers []sniff.PacketSniffer
 	Timeout        time.Duration
+
+	excludedDomains []RuleItem
 }
 
 func (r *RuleActionSniff) Type() string {
 	return C.RuleActionTypeSniff
 }
 
-func (r *RuleActionSniff) build() error {
+// DomainExcluded reports whether the domain just sniffed into metadata is excluded.
+func (r *RuleActionSniff) DomainExcluded(metadata *adapter.InboundContext) bool {
+	if metadata.SniffedDomain == "" {
+		return false
+	}
+	for _, item := range r.excludedDomains {
+		if item.Match(metadata) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *RuleActionSniff) build(options option.RouteActionSniff) error {
+	if len(options.ExcludeDomain) > 0 || len(options.ExcludeDomainSuffix) > 0 {
+		item, err := NewDomainItem(options.ExcludeDomain, options.ExcludeDomainSuffix)
+		if err != nil {
+			return E.Cause(err, "exclude domain")
+		}
+		r.excludedDomains = append(r.excludedDomains, item)
+	}
+	if len(options.ExcludeDomainKeyword) > 0 {
+		r.excludedDomains = append(r.excludedDomains, NewDomainKeywordItem(options.ExcludeDomainKeyword))
+	}
+	if len(options.ExcludeDomainRegex) > 0 {
+		item, err := NewDomainRegexItem(options.ExcludeDomainRegex)
+		if err != nil {
+			return E.Cause(err, "exclude domain_regex")
+		}
+		r.excludedDomains = append(r.excludedDomains, item)
+	}
 	for _, name := range r.SnifferNames {
 		switch name {
 		case C.ProtocolTLS:

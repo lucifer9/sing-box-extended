@@ -42,6 +42,7 @@ type Router struct {
 	rules                        []adapter.Rule
 	ruleOptions                  []option.Rule
 	final                        string
+	useSniffedDestination        bool
 	needFindProcess              bool
 	ruleSetNeedFindProcess       atomic.Bool
 	ruleSetNeedFindProcessAccess sync.Mutex
@@ -63,25 +64,26 @@ type Router struct {
 func NewRouter(ctx context.Context, logFactory log.Factory, name string, options option.RouteOptions, dnsOptions option.DNSOptions) *Router {
 	platformInterface := service.FromContext[adapter.PlatformInterface](ctx)
 	return &Router{
-		ctx:               ctx,
-		logger:            logFactory.NewLogger(name),
-		inbound:           service.FromContext[adapter.InboundManager](ctx),
-		outbound:          service.FromContext[adapter.OutboundManager](ctx),
-		dns:               service.FromContext[adapter.DNSRouter](ctx),
-		dnsTransport:      service.FromContext[adapter.DNSTransportManager](ctx),
-		connection:        service.FromContext[adapter.ConnectionManager](ctx),
-		network:           service.FromContext[adapter.NetworkManager](ctx),
-		httpClientManager: service.FromContext[adapter.HTTPClientManager](ctx),
-		rules:             make([]adapter.Rule, 0, len(options.Rules)),
-		ruleOptions:       options.Rules,
-		final:             options.Final,
-		ruleSetMap:        make(map[string]adapter.RuleSet),
-		needFindProcess:   hasRule(options.Rules, isProcessRule) || hasDNSRule(dnsOptions.Rules, isProcessDNSRule) || options.FindProcess || C.IsAndroid && platformInterface != nil,
-		needFindNeighbor:  hasRule(options.Rules, isNeighborRule) || hasDNSRule(dnsOptions.Rules, isNeighborDNSRule) || hasLocalNeighborDNSServer(dnsOptions.Servers) || options.FindNeighbor,
-		leaseFiles:        options.DHCPLeaseFiles,
-		pauseManager:      service.FromContext[pause.Manager](ctx),
-		platformInterface: platformInterface,
-		started:           make(chan struct{}),
+		ctx:                   ctx,
+		logger:                logFactory.NewLogger(name),
+		inbound:               service.FromContext[adapter.InboundManager](ctx),
+		outbound:              service.FromContext[adapter.OutboundManager](ctx),
+		dns:                   service.FromContext[adapter.DNSRouter](ctx),
+		dnsTransport:          service.FromContext[adapter.DNSTransportManager](ctx),
+		connection:            service.FromContext[adapter.ConnectionManager](ctx),
+		network:               service.FromContext[adapter.NetworkManager](ctx),
+		httpClientManager:     service.FromContext[adapter.HTTPClientManager](ctx),
+		rules:                 make([]adapter.Rule, 0, len(options.Rules)),
+		ruleOptions:           options.Rules,
+		final:                 options.Final,
+		useSniffedDestination: options.UseSniffedDestination,
+		ruleSetMap:            make(map[string]adapter.RuleSet),
+		needFindProcess:       hasRule(options.Rules, isProcessRule) || hasDNSRule(dnsOptions.Rules, isProcessDNSRule) || options.FindProcess || C.IsAndroid && platformInterface != nil,
+		needFindNeighbor:      hasRule(options.Rules, isNeighborRule) || hasDNSRule(dnsOptions.Rules, isNeighborDNSRule) || hasLocalNeighborDNSServer(dnsOptions.Servers) || options.FindNeighbor,
+		leaseFiles:            options.DHCPLeaseFiles,
+		pauseManager:          service.FromContext[pause.Manager](ctx),
+		platformInterface:     platformInterface,
+		started:               make(chan struct{}),
 	}
 }
 
