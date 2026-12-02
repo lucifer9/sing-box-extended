@@ -19,6 +19,8 @@ import (
 	"github.com/sagernet/sing-box/common/xray/signal/done"
 	"github.com/sagernet/sing-box/option"
 	E "github.com/sagernet/sing/common/exceptions"
+
+	"golang.org/x/net/http2"
 )
 
 // interface to abstract between use of browser dialer, vs net/http
@@ -209,7 +211,17 @@ func (w *WaitReadCloser) Read(b []byte) (int, error) {
 			return 0, io.ErrClosedPipe
 		}
 	}
-	return (*rc).Read(b)
+	n, err := (*rc).Read(b)
+	if err == nil || err == io.EOF {
+		return n, err
+	}
+	// A reset of the download stream ends the tunnel. An HTTP/2 client
+	// inside the tunnel must not mistake it for a reset of its own stream.
+	var streamErr http2.StreamError
+	if errors.As(err, &streamErr) {
+		err = &net.OpError{Op: "read", Net: "xhttp", Err: err}
+	}
+	return n, err
 }
 
 func (w *WaitReadCloser) Close() error {
