@@ -90,7 +90,7 @@ func parseVLESSLink(link string) (option.Outbound, error) {
 				}
 				if padding := proxy["x_padding_bytes"]; padding != "" {
 					if paddingRange, err := common.ParseXHTTPRange(padding); err == nil {
-						Transport.XHTTPOptions.XPaddingBytes = paddingRange
+						Transport.XHTTPOptions.XPaddingBytes = &paddingRange
 					}
 				}
 				if extra := proxy["extra"]; extra != "" {
