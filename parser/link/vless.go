@@ -82,7 +82,7 @@ func parseVLESSLink(link string) (option.Outbound, error) {
 				transport := &Transport.XHTTPOptions
 				if padding := proxy["x_padding_bytes"]; padding != "" {
 					if paddingRange, err := common.ParseXHTTPRange(padding); err == nil {
-						transport.XPaddingBytes = paddingRange
+						transport.XPaddingBytes = &paddingRange
 					}
 				}
 				if extra := proxy["extra"]; extra != "" {
@@ -126,7 +126,6 @@ func parseVLESSLink(link string) (option.Outbound, error) {
 				if mode, exists := proxy["mode"]; exists && mode != "" {
 					transport.Mode = mode
 				}
-				transport.XPaddingBytes = transport.GetNormalizedXPaddingBytes()
 				if err := transport.Validate(); err != nil {
 					return option.Outbound{}, err
 				}

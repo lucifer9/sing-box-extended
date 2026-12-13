@@ -64,12 +64,18 @@ func decodeOption[Value any](fields map[string]json.RawMessage, name string, ali
 		*destination = value
 		return
 	}
-	if integer, ok := any(destination).(*int64); ok {
-		var text string
-		if json.Unmarshal(raw, &text) == nil {
-			if parsed, err := strconv.ParseInt(text, 10, 64); err == nil {
-				*integer = parsed
-			}
-		}
+	var text string
+	if json.Unmarshal(raw, &text) != nil {
+		return
+	}
+	parsed, err := strconv.ParseInt(text, 10, 64)
+	if err != nil {
+		return
+	}
+	switch integer := any(destination).(type) {
+	case *int64:
+		*integer = parsed
+	case **int64:
+		*integer = &parsed
 	}
 }
