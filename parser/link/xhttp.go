@@ -61,7 +61,6 @@ func (x *XHTTPDownloadOptions) Build(server option.ServerOptions) (*option.V2Ray
 		Detour:                x.Detour,
 		V2RayXHTTPBaseOptions: x.Base,
 	}
-	download.XPaddingBytes = download.GetNormalizedXPaddingBytes()
 	security := x.Security
 	if security == "" {
 		switch {

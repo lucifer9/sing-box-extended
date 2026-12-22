@@ -137,7 +137,9 @@ func (x *XHTTPBaseOptions) Build(options option.V2RayXHTTPBaseOptions) option.V2
 	applyXHTTPOverride(&options.Path, x.Path)
 	applyXHTTPOverride(&options.Headers, x.Headers)
 	applyXHTTPOverride(&options.DomainStrategy, (*option.DomainStrategy)(x.DomainStrategy))
-	applyXHTTPOverride(&options.XPaddingBytes, (*badoption.Range[int])(x.XPaddingBytes))
+	if x.XPaddingBytes != nil {
+		options.XPaddingBytes = (*badoption.Range[int])(x.XPaddingBytes)
+	}
 	applyXHTTPOverride(&options.NoGRPCHeader, x.NoGRPCHeader)
 	applyXHTTPOverride(&options.NoSSEHeader, x.NoSSEHeader)
 	if x.MaxEachPostBytes != nil {
@@ -173,19 +175,18 @@ func (x *XHTTPBaseOptions) Build(options option.V2RayXHTTPBaseOptions) option.V2
 	applyXHTTPOverride(&options.CWND, x.CongestionWindow)
 	applyXHTTPOverride(&options.SessionIDTable, x.SessionTable)
 	applyXHTTPOverride(&options.SessionIDLength, (*badoption.Range[int])(x.SessionLength))
-	options.XPaddingBytes = options.GetNormalizedXPaddingBytes()
 	reuse := x.ReuseSettings
 	if reuse == nil {
 		reuse = x.XMUX
 	}
 	if reuse != nil {
 		options.Xmux = &option.V2RayXHTTPXmuxOptions{
-			MaxConcurrency:   badoption.Range[int](reuse.MaxConcurrency),
-			MaxConnections:   badoption.Range[int](reuse.MaxConnections),
-			CMaxReuseTimes:   badoption.Range[int](reuse.MaxReuseTimes),
-			HMaxRequestTimes: badoption.Range[int](reuse.MaxRequestTimes),
-			HMaxReusableSecs: badoption.Range[int](reuse.MaxReusableSeconds),
-			HKeepAlivePeriod: int64(reuse.KeepAlivePeriod),
+			MaxConcurrency:   reuse.MaxConcurrency.option(),
+			MaxConnections:   reuse.MaxConnections.option(),
+			CMaxReuseTimes:   reuse.MaxReuseTimes.option(),
+			HMaxRequestTimes: reuse.MaxRequestTimes.option(),
+			HMaxReusableSecs: reuse.MaxReusableSeconds.option(),
+			HKeepAlivePeriod: reuse.KeepAlivePeriod.option(),
 		}
 	}
 	return options
@@ -198,6 +199,23 @@ func (r *XHTTPRange) UnmarshalText(text []byte) error {
 	}
 	*r = XHTTPRange(value)
 	return nil
+}
+
+// option leaves an omitted reuse setting unset so the runtime default applies.
+func (r XHTTPRange) option() *badoption.Range[int] {
+	if r == (XHTTPRange{}) {
+		return nil
+	}
+	value := badoption.Range[int](r)
+	return &value
+}
+
+func (p XHTTPKeepAlivePeriod) option() *int64 {
+	if p == 0 {
+		return nil
+	}
+	value := int64(p)
+	return &value
 }
 
 func (p *XHTTPKeepAlivePeriod) UnmarshalText(text []byte) error {
