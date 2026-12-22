@@ -1,0 +1,284 @@
+name: RC self-test build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Serialize builds and publication of the shared rc-test tag and asset names.
+concurrency:
+  group: rc-test
+  cancel-in-progress: false
+
+env:
+  GOTOOLCHAIN: local
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Require the RC branch
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/rc ]]; then
+            echo '::error::Select the rc branch when running this workflow.'
+            exit 1
+          fi
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5
+        with:
+          persist-credentials: false
+      - name: Test RC publication logic
+        run: node --test .github/publish_rc_test.test.cjs
+      - name: Identify build
+        id: version
+        run: |
+          version="0.0.0-rc-test.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}.g${GITHUB_SHA:0:12}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: CLI (${{ matrix.platform }}/${{ matrix.arch }})
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux, goos: linux, arch: amd64, runner: ubuntu-24.04, cgo: '0', native: true }
+          - { platform: linux, goos: linux, arch: arm64, runner: ubuntu-24.04-arm, cgo: '0', native: true }
+          - { platform: macos, goos: darwin, arch: arm64, runner: ubuntu-24.04, cgo: '0', native: false }
+    env:
+      GOOS: ${{ matrix.goos }}
+      GOARCH: ${{ matrix.arch }}
+      CGO_ENABLED: ${{ matrix.cgo }}
+      RC_VERSION: ${{ needs.prepare.outputs.version }}
+      PACKAGE_NAME: sing-box-rc-test-${{ matrix.platform }}-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+      - name: Build CLI
+        run: |
+          tags=$(<release/DEFAULT_BUILD_TAGS_RC)
+          ldflags=$(<release/LDFLAGS)
+          mkdir -p "dist/$PACKAGE_NAME"
+          go build -trimpath -tags "$tags" \
+            -ldflags "-X github.com/sagernet/sing-box/constant.Version=$RC_VERSION $ldflags -s -w -buildid=" \
+            -o "dist/$PACKAGE_NAME/sing-box" ./cmd/sing-box
+          cp LICENSE "dist/$PACKAGE_NAME/"
+          printf 'Version: %s\nCommit: %s\nTarget: %s/%s\nTags: %s\n' \
+            "$RC_VERSION" "$GITHUB_SHA" "$GOOS" "$GOARCH" "$tags" \
+            > "dist/$PACKAGE_NAME/BUILD_INFO.txt"
+      - name: Smoke-test native CLI
+        if: matrix.native
+        run: '"dist/$PACKAGE_NAME/sing-box" version'
+      - name: Verify cross-compiled CLI binary
+        if: ${{ !matrix.native }}
+        run: file "dist/$PACKAGE_NAME/sing-box" | tee /dev/stderr | grep -q 'Mach-O 64-bit arm64 executable'
+      - name: Archive CLI
+        run: tar -czf "dist/$PACKAGE_NAME.tar.gz" -C dist "$PACKAGE_NAME"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PACKAGE_NAME }}
+          path: dist/${{ env.PACKAGE_NAME }}.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  build_android:
+    name: SFA (android/arm64)
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      RC_VERSION: ${{ needs.prepare.outputs.version }}
+      # Pinned from upstream sing-box v1.14.10 clients/android; check
+      # `git ls-tree <upstream-merge-parent> clients/android` on core upgrades.
+      SFA_COMMIT: dccb1e2af2421180e27ed0b2762055137e24314a
+      SFA_APP_ID: io.nekohasekai.sfa.extended.rc
+      SFA_APP_NAME: sing-box RC
+      SFA_ASSET_NAME: SFA-rc-test-arm64-v8a.apk
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Cache Go modules
+        uses: actions/cache@v4
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-android-${{ hashFiles('go.sum') }}
+          restore-keys: go-mod-android-
+      - name: Setup Android NDK
+        id: setup-ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r28
+      - name: Setup OpenJDK
+        uses: actions/setup-java@03ad4de0992f5dab5e18fcb136590ce7c4a0ac95 # v5.6.0
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Tag build version
+        run: git tag -f "v$RC_VERSION"
+      - name: Build libbox (android/arm64)
+        run: |
+          make lib_install
+          export PATH="$PATH:$(go env GOPATH)/bin"
+          go run ./cmd/internal/build_libbox -target android -platform android/arm64
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+      - name: Checkout sing-box-for-android
+        run: |
+          git init clients/android
+          git -C clients/android remote add origin https://github.com/SagerNet/sing-box-for-android.git
+          git -C clients/android fetch --depth 1 origin "$SFA_COMMIT"
+          git -C clients/android checkout FETCH_HEAD
+          git -C clients/android submodule update --init --recursive
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92 # v6.2.0
+        with:
+          cache-provider: basic
+      - name: Update Android version and app identity
+        run: |
+          base_code=$(grep '^VERSION_CODE=' clients/android/version.properties | cut -d= -f2 | tr -d '\r[:space:]')
+          version_code=$((base_code + GITHUB_RUN_NUMBER))
+          go_version=$(go env GOVERSION)
+          printf 'VERSION_CODE=%s\nVERSION_NAME=%s\nGO_VERSION=%s\n' \
+            "$version_code" "$RC_VERSION" "$go_version" \
+            > clients/android/version.properties
+          cat clients/android/version.properties
+
+          # Use a distinct applicationId and launcher name so Google Play Store
+          # never matches this build against io.nekohasekai.sfa, and implement
+          # sing-box-extended's BindInterfaceControl libbox interface method.
+          python3 - "$SFA_APP_ID" "$SFA_APP_NAME" <<'PY'
+          import pathlib, sys
+          app_id, app_name = sys.argv[1], sys.argv[2]
+          edits = [
+              ("clients/android/app/build.gradle.kts",
+               'applicationId = "io.nekohasekai.sfa"',
+               f'applicationId = "{app_id}"'),
+              ("clients/android/app/src/main/res/xml/shortcuts.xml",
+               'android:targetPackage="io.nekohasekai.sfa"',
+               f'android:targetPackage="{app_id}"'),
+              ("clients/android/app/src/main/res/values/strings.xml",
+               '<string name="app_name" translatable="false">sing-box</string>',
+               f'<string name="app_name" translatable="false">{app_name}</string>'),
+              ("clients/android/app/src/main/java/io/nekohasekai/sfa/bg/PlatformInterfaceWrapper.kt",
+               '    override fun autoDetectInterfaceControl(fd: Int) {\n    }\n',
+               '    override fun autoDetectInterfaceControl(fd: Int) {\n    }\n\n'
+               '    override fun bindInterfaceControl(fd: Int, interfaceName: String?) {\n'
+               '        error("android: bind_interface is not supported")\n'
+               '    }\n'),
+          ]
+          for file_path, old, new in edits:
+              p = pathlib.Path(file_path)
+              text = p.read_text(encoding="utf-8")
+              if text.count(old) != 1:
+                  raise SystemExit(f"Expected 1 occurrence of {old!r} in {file_path}, found {text.count(old)}")
+              p.write_text(text.replace(old, new, 1), encoding="utf-8")
+          PY
+      - name: Build SFA (arm64-v8a)
+        run: |
+          mkdir -p clients/android/app/libs
+          cp libbox.aar libbox-legacy.aar clients/android/app/libs/
+
+          if [[ -n "${SFA_KEYSTORE_BASE64:-}" || -n "${SFA_LOCAL_PROPERTIES:-}" ]]; then
+            if [[ -z "${SFA_KEYSTORE_BASE64:-}" || -z "${SFA_LOCAL_PROPERTIES:-}" ]]; then
+              echo '::error::Set both SFA_KEYSTORE_BASE64 and SFA_LOCAL_PROPERTIES secrets, or neither.'
+              exit 1
+            fi
+            printf '%s' "$SFA_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > clients/android/app/release.keystore
+            LOCAL_PROPERTIES=$(printf '%s' "$SFA_LOCAL_PROPERTIES" | tr -d '[:space:]')
+            echo "::add-mask::$LOCAL_PROPERTIES"
+            export LOCAL_PROPERTIES
+          else
+            rm -f clients/android/app/release.keystore
+            pass=$(openssl rand -hex 16)
+            echo "::add-mask::$pass"
+            keytool -genkeypair -noprompt \
+              -keystore clients/android/app/release.keystore \
+              -storetype PKCS12 \
+              -storepass "$pass" \
+              -alias rc-test \
+              -keypass "$pass" \
+              -keyalg RSA -keysize 2048 -validity 3650 \
+              -dname "CN=sing-box-rc-test"
+            LOCAL_PROPERTIES=$(printf 'KEYSTORE_PASS=%s\nALIAS_NAME=rc-test\nALIAS_PASS=%s\n' "$pass" "$pass" | base64 -w 0)
+            echo "::add-mask::$LOCAL_PROPERTIES"
+            export LOCAL_PROPERTIES
+          fi
+
+          cd clients/android
+          ./gradlew --build-cache --parallel :app:assembleOtherRelease
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          SFA_KEYSTORE_BASE64: ${{ secrets.SFA_KEYSTORE_BASE64 }}
+          SFA_LOCAL_PROPERTIES: ${{ secrets.SFA_LOCAL_PROPERTIES }}
+      - name: Verify and package arm64 APK
+        run: |
+          ls -la clients/android/app/build/outputs/apk/other/release/
+          apk="clients/android/app/build/outputs/apk/other/release/SFA-${RC_VERSION}-arm64-v8a.apk"
+          test -s "$apk"
+          entries=$(unzip -Z1 "$apk")
+          grep -qx 'lib/arm64-v8a/libbox\.so' <<< "$entries"
+          sdk_root="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          build_tools=$(ls -1dv "$sdk_root"/build-tools/* | tail -n 1)
+          badging=$("$build_tools/aapt2" dump badging "$apk")
+          grep -m1 '^package:' <<< "$badging"
+          grep -q "package: name='${SFA_APP_ID}'" <<< "$badging"
+          "$build_tools/apksigner" verify -v "$apk"
+          mkdir -p dist
+          cp "$apk" "dist/$SFA_ASSET_NAME"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SFA-rc-test-arm64-v8a
+          path: dist/${{ env.SFA_ASSET_NAME }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  publish:
+    name: Update rc-test downloads
+    needs: [prepare, build, build_android]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      RC_VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sing-box-rc-test-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: SFA-rc-test-arm64-v8a
+          path: dist
+      # Use only GITHUB_TOKEN: its release/tag events do not start the upstream
+      # Docker or Linux package publication workflows.
+      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const publish = require('./.github/publish_rc_test.cjs');
+            await publish({ github, context, core, version: process.env.RC_VERSION });
